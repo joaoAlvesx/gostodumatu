@@ -133,8 +133,13 @@ export default function CustomerAuth({ mode }: { mode: "login" | "signup" }) {
               to={{ pathname: path, search: searchParams.toString() }}
               replace
               aria-current={mode === value ? "page" : undefined}
+              // Durante o envio, trocar de aba montaria outro formulário e permitiria um segundo envio em paralelo
+              aria-disabled={submitting || undefined}
+              tabIndex={submitting ? -1 : undefined}
+              onClick={(event) => { if (submitting) event.preventDefault(); }}
               className={cn(
                 "flex h-11 items-center justify-center rounded-md text-sm font-medium transition-colors",
+                submitting && "pointer-events-none opacity-60",
                 mode === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
               )}
             >
