@@ -85,11 +85,14 @@ export default function CustomerAuth({ mode }: { mode: "login" | "signup" }) {
     setSubmitting(true);
     setGooglePending(true);
     setErrorMessage("");
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: authCallbackUrl(redirect) },
-    });
-    if (error) {
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: authCallbackUrl(redirect) },
+      });
+      if (error) throw error;
+    } catch (error) {
+      // Sucesso redireciona para o Google; só a falha (devolvida ou lançada) destrava a tela
       setErrorMessage(friendlyAuthError(error, "Não foi possível entrar com o Google. Tente novamente."));
       setSubmitting(false);
       setGooglePending(false);
