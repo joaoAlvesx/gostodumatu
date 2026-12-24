@@ -85,11 +85,14 @@ export default function CustomerAuth({ mode }: { mode: "login" | "signup" }) {
     setSubmitting(true);
     setGooglePending(true);
     setErrorMessage("");
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: authCallbackUrl(redirect) },
-    });
-    if (error) {
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: authCallbackUrl(redirect) },
+      });
+      if (error) throw error;
+    } catch (error) {
+      // Sucesso redireciona para o Google; só a falha (devolvida ou lançada) destrava a tela
       setErrorMessage(friendlyAuthError(error, "Não foi possível entrar com o Google. Tente novamente."));
       setSubmitting(false);
       setGooglePending(false);
@@ -133,8 +136,13 @@ export default function CustomerAuth({ mode }: { mode: "login" | "signup" }) {
               to={{ pathname: path, search: searchParams.toString() }}
               replace
               aria-current={mode === value ? "page" : undefined}
+              // Durante o envio, trocar de aba montaria outro formulário e permitiria um segundo envio em paralelo
+              aria-disabled={submitting || undefined}
+              tabIndex={submitting ? -1 : undefined}
+              onClick={(event) => { if (submitting) event.preventDefault(); }}
               className={cn(
                 "flex h-11 items-center justify-center rounded-md text-sm font-medium transition-colors",
+                submitting && "pointer-events-none opacity-60",
                 mode === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
               )}
             >
