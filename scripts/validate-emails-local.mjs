@@ -63,15 +63,15 @@ try {
   sql(`update public.orders set status = 'paid', paid_at = now() where id = '${fast.order}'`);
   result = await run();
   assert.equal(result.skipped, 1, JSON.stringify(result));
-  assert.equal(queue(fast.order), "order_paid:sent,order_created:skipped,producer_order_paid:sent");
+  assert.equal(queue(fast.order), "order_paid:sent,order_created:skipped,producer_order_paid:sent,admin_order_paid:sent");
   sql(`update public.orders set status = 'paid', paid_at = now() where id in ('${a.order}', '${noEmail.order}')`);
-  assert.equal(queue(a.order), "order_paid:pending,order_created:sent,producer_order_paid:pending");
+  assert.equal(queue(a.order), "order_paid:pending,order_created:sent,producer_order_paid:pending,admin_order_paid:pending");
 
   // Data de envio do rastreio (sem mudar o status) avança o status e entra na fila; repetir não duplica
   sql(`update public.shipments set shipped_at = now() where id = '${a.shipment}'`);
   sql(`update public.shipments set shipped_at = now() where id = '${a.shipment}'`);
   assert.equal(shipmentStatus(a.shipment), "shipped");
-  assert.equal(queue(a.order), "order_paid:pending,shipment_shipped:pending,order_created:sent,producer_order_paid:pending");
+  assert.equal(queue(a.order), "order_paid:pending,shipment_shipped:pending,order_created:sent,producer_order_paid:pending,admin_order_paid:pending");
 
   // Sem assinatura, ou com a de outra tarefa, não envia nada
   assert.equal((await fetch(url, { method: "POST" })).status, 401);
@@ -81,14 +81,14 @@ try {
   sql(`update public.shipments set delivered_at = now() where id = '${a.shipment}'`);
   assert.equal(shipmentStatus(a.shipment), "delivered");
   result = await run();
-  assert.deepEqual(result, { sent: 4, retry: 0, failed: 1, skipped: 1, unsaved: 0 }, JSON.stringify(result));
-  assert.equal(queue(a.order), "order_paid:sent,shipment_shipped:skipped,shipment_delivered:sent,order_created:sent,producer_order_paid:sent");
-  assert.equal(queue(noEmail.order), "order_paid:failed,order_created:failed,producer_order_paid:sent");
+  assert.deepEqual(result, { sent: 6, retry: 0, failed: 1, skipped: 1, unsaved: 0 }, JSON.stringify(result));
+  assert.equal(queue(a.order), "order_paid:sent,shipment_shipped:skipped,shipment_delivered:sent,order_created:sent,producer_order_paid:sent,admin_order_paid:sent");
+  assert.equal(queue(noEmail.order), "order_paid:failed,order_created:failed,producer_order_paid:sent,admin_order_paid:sent");
   assert.equal(sql(`select last_error from public.order_emails where order_id = '${noEmail.order}' and kind = 'order_paid'`), "NO_CUSTOMER_EMAIL");
 
   // Enviado e entregue na mesma atualização (marcar direto como entregue): só o de entrega
   sql(`update public.shipments set shipped_at = now(), delivered_at = now() where id = '${noEmail.shipment}'`);
-  assert.equal(queue(noEmail.order), "order_paid:failed,shipment_delivered:pending,order_created:failed,producer_order_paid:sent");
+  assert.equal(queue(noEmail.order), "order_paid:failed,shipment_delivered:pending,order_created:failed,producer_order_paid:sent,admin_order_paid:sent");
 
   // Reserva que travou (worker caiu) volta depois de 10 min, contando uma tentativa
   sql(`update public.order_emails set status = 'sending', claimed_at = now() - interval '11 minutes' where order_id = '${noEmail.order}' and kind = 'shipment_delivered'`);
@@ -102,11 +102,11 @@ try {
   sql(`update public.shipments set shipped_at = now() where id = '${c.shipment}'`);
   assert.equal(sql("select count(*) from public.claim_order_emails(1)"), "1");
   assert.equal(sql(`select string_agg(kind || ':' || status || ':' || attempts, ',' order by kind) from public.order_emails where order_id = '${c.order}'`),
-    "order_paid:pending:0,shipment_shipped:pending:0,order_created:sending:0,producer_order_paid:pending:0");
+    "order_paid:pending:0,shipment_shipped:pending:0,order_created:sending:0,producer_order_paid:pending:0,admin_order_paid:pending:0");
   sql(`update public.order_emails set claimed_at = now() - interval '11 minutes' where order_id = '${c.order}' and status = 'sending'`);
   result = await run();
-  assert.equal(result.sent, 3, JSON.stringify(result));
-  assert.equal(queue(c.order), "order_paid:sent,shipment_shipped:sent,order_created:skipped,producer_order_paid:sent");
+  assert.equal(result.sent, 4, JSON.stringify(result));
+  assert.equal(queue(c.order), "order_paid:sent,shipment_shipped:sent,order_created:skipped,producer_order_paid:sent,admin_order_paid:sent");
 
   // O que já saiu não sai de novo; usuários comuns não leem a fila
   assert.deepEqual(await run(), { sent: 0, retry: 0, failed: 0, skipped: 0, unsaved: 0 });
