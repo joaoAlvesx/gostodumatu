@@ -70,7 +70,7 @@ export function buildOrderEmail(data: EmailData): EmailContent {
     admin_order_paid: {
       subject: `Novo pedido ${number} pago - ${STORE}`,
       lines: [
-        `O pedido ${number} foi pago. Os produtores já foram avisados.`,
+        `O pedido ${number} foi pago. Cada produtor também recebe um aviso por e-mail.`,
         ...(data.destination ? [`Entregar para: ${data.destination}`] : []),
       ],
       button: "Abrir pedidos no painel",
