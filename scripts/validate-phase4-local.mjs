@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,6 +81,7 @@ async function ensureFunctionsRunning(apiUrl) {
     "MELHOR_ENVIO_REDIRECT_URI=http://127.0.0.1:54321/functions/v1/melhor-envio-oauth",
     "MELHOR_ENVIO_USER_AGENT=Gostudumatu local-test contato@gostudumatu.com.br",
     "MELHOR_ENVIO_MOCK=true",
+    `MELHOR_ENVIO_CRON_SECRET=${CRON_SECRET}`,
     "",
   ].join("\n"), { mode: 0o600 });
 
@@ -110,6 +112,21 @@ async function ensureFunctionsRunning(apiUrl) {
   child.kill("SIGTERM");
   rmSync(temporaryDirectory, { recursive: true, force: true });
   throw new Error(`Tempo esgotado ao iniciar Edge Functions. ${output.slice(-1000)}`);
+}
+
+const CRON_SECRET = "segredo-local-do-agendamento-de-teste";
+async function syncTracking(apiUrl, purpose) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const response = await fetch(`${apiUrl}/functions/v1/fulfillment-worker`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-cron-timestamp": timestamp,
+      "x-cron-signature": createHmac("sha256", CRON_SECRET).update(`${timestamp}:${purpose}`).digest("hex"),
+    },
+    body: JSON.stringify({ action: "sync" }),
+  });
+  return { status: response.status, payload: await response.json() };
 }
 
 async function main() {
@@ -306,6 +323,16 @@ async function main() {
       shipmentId: SHIPMENT_ID,
     });
     assert(internalTracking.status === 200, "backend interno pode acionar o worker após a confirmação do pagamento");
+
+    await service.from("shipments").update({ tracking_code: null }).eq("id", SHIPMENT_ID);
+    const trackingEvents = async () => (await service.from("order_events").select("id").eq("order_id", ORDER_ID).eq("event_type", "shipping_tracking_refreshed")).data?.length;
+    const eventsBefore = await trackingEvents();
+    const sync = await syncTracking(status.API_URL, "tracking-sync");
+    const { data: synced } = await service.from("shipments").select("tracking_code").eq("id", SHIPMENT_ID).single();
+    assert(sync.status === 200 && sync.payload.synced >= 1 && sync.payload.failed === 0 && synced?.tracking_code, "agendamento atualiza o rastreio sozinho");
+    assert(await trackingEvents() === eventsBefore, "consulta sem novidade não enche o histórico do pedido");
+    assert((await syncTracking(status.API_URL, "order-emails")).status === 401, "assinatura de outra finalidade não aciona o rastreio");
+    assert((await fetch(`${status.API_URL}/functions/v1/fulfillment-worker`, { method: "POST", body: JSON.stringify({ action: "label", shipmentId: SHIPMENT_ID }) })).status === 401, "sem sessão ninguém compra etiqueta");
 
     const { data: events, error: eventError } = await service
       .from("order_events")

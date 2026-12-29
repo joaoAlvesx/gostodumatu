@@ -1,5 +1,5 @@
 import { corsHeaders, errorResponse, jsonResponse } from "../_shared/http.ts";
-import { melhorEnvioPublicError, melhorEnvioRequest } from "../_shared/melhor-envio.ts";
+import { melhorEnvioPublicError, melhorEnvioRequest, validCronSignature } from "../_shared/melhor-envio.ts";
 import {
   firstHttpsUrl,
   generatePaidLabel,
@@ -398,8 +398,33 @@ async function trackShipment(context: Context): Promise<Context> {
     provider_metadata: { ...context.shipment.provider_metadata, tracking: summary },
   }).eq("id", context.shipment.id).select("*").single();
   if (error || !updated) throw new FulfillmentError("SHIPMENT_UPDATE_FAILED", "Não foi possível salvar o rastreio.", 500);
-  await recordEvent(context, "shipping_tracking_refreshed", { tracking_code: trackingCode || null });
+  // O agendamento consulta várias vezes por dia: só o que mudou vai para o histórico do pedido
+  if (JSON.stringify(summary) !== JSON.stringify(providerSummary(context.shipment.provider_metadata.tracking))) {
+    await recordEvent(context, "shipping_tracking_refreshed", { tracking_code: trackingCode || null });
+  }
   return { ...context, shipment: updated as Shipment };
+}
+
+// Agendado: consulta primeiro as remessas há mais tempo sem consulta (updated_at muda a cada uma).
+// shortcut: 50 por rodada (300 por dia), aumentar se houver mais envios a caminho.
+async function syncTracking(): Promise<{ synced: number; failed: number }> {
+  const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await createAdminClient().from("shipments")
+    .select("id, orders!inner(status)").eq("orders.status", "paid")
+    .in("status", ["label_created", "shipped"]).not("label_url", "is", null).gt("created_at", since)
+    .order("updated_at").limit(50);
+  if (error) throw new FulfillmentError("SHIPMENT_RELOAD_FAILED", "Não foi possível listar as remessas.", 500);
+  const result = { synced: 0, failed: 0 };
+  for (const { id } of data) {
+    try {
+      await trackShipment(await loadContext(id));
+      result.synced += 1;
+    } catch (failure) {
+      result.failed += 1;
+      console.error(`Rastreio da remessa ${id} falhou: ${failure instanceof FulfillmentError ? failure.code : melhorEnvioPublicError(failure).code}`);
+    }
+  }
+  return result;
 }
 
 // Uma etiqueta por vez em cada remessa: sem isso, dois cliques simultâneos comprariam duas. A trava é o job
@@ -493,6 +518,18 @@ Deno.serve(async (request) => {
   }
   const shipmentId = body?.shipmentId;
   const action = text(body?.action);
+
+  if (action === "sync") {
+    const secret = Deno.env.get("MELHOR_ENVIO_CRON_SECRET") ?? "";
+    if (!await validCronSignature(secret, request.headers.get("x-cron-timestamp"), request.headers.get("x-cron-signature"), undefined, "tracking-sync")) {
+      return errorResponse("UNAUTHORIZED", "Assinatura do agendamento inválida ou expirada.", 401, headers);
+    }
+    try {
+      return jsonResponse(await syncTracking(), 200, headers);
+    } catch {
+      return errorResponse("SYNC_ERROR", "Não foi possível atualizar os rastreios.", 500, headers);
+    }
+  }
 
   // Comprar usa o saldo da loja: só o super admin. A declaração de conteúdo tem a própria checagem (RLS).
   if (action !== "dace" && !requestUsesServiceRole(request)) {
