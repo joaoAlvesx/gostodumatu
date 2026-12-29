@@ -35,6 +35,11 @@ Deno.test("nova tentativa: confere antes e nunca paga sem resposta", async () =>
   assertEquals(checkouts.length, 2);
 });
 
+Deno.test("checkout que diz já paga conta como comprada, mesmo sem a consulta", async () => {
+  const paid = { status: 422, details: { message: "The given data was invalid.", errors: { orders: ["Existe uma ou mais orders que já foram pagas."] } } };
+  assertEquals(await payForLabel((path) => Promise.reject(path.includes("/orders/") ? { status: 422 } : paid), "x", true), { id: "x", status: "paid" });
+});
+
 Deno.test("geração: status false é falha, a não ser que já esteja gerada", async () => {
   const refused = { x: { status: false, message: "Ainda processando" } };
   assertEquals(providerReason(await generatePaidLabel(fake({ generated_at: null }, refused), "x").catch((error) => error)), "Ainda processando");

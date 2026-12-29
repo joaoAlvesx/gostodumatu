@@ -26,6 +26,8 @@ export async function payForLabel(call: MelhorEnvioCall, externalId: string, ret
     const response = await call("/api/v2/me/shipment/checkout", { method: "POST", body: { orders: [externalId] } });
     return response?.purchase ?? response;
   } catch (error) {
+    // "Existe uma ou mais orders que já foram pagas."
+    if (/já (foi|foram) pag[ao]s?/i.test(providerReason(error))) return { id: externalId, status: "paid" };
     const order = await call(`/api/v2/me/orders/${externalId}`).catch(() => { throw error; });
     if (order?.paid_at) return order;
     throw new LabelNotPaidError(error);
