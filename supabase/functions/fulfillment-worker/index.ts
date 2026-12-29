@@ -324,6 +324,10 @@ async function buyLabel(context: Context, retry: boolean): Promise<Context> {
   if (!externalId) throw new FulfillmentError("EXTERNAL_SHIPMENT_REQUIRED", "Crie a etiqueta no carrinho primeiro.", 409);
   if (context.shipment.provider_metadata.purchase) return context;
   const admin = createAdminClient();
+  // Um estorno pode ter chegado depois de loadContext: confere de novo logo antes de gastar
+  const { data: order, error: orderError } = await admin.from("orders").select("status").eq("id", context.shipment.order_id).single();
+  if (orderError) throw new FulfillmentError("SHIPMENT_RELOAD_FAILED", "Não foi possível conferir o pagamento do pedido.", 500);
+  if (order.status !== "paid") throw new FulfillmentError("ORDER_NOT_PAID", "A etiqueta só pode ser processada após o pagamento.", 409);
   const purchase = await payForLabel(callMelhorEnvio, externalId, retry);
   const metadata = { ...context.shipment.provider_metadata, purchase: providerSummary(purchase) };
   const { data: updated, error } = await admin.from("shipments").update({ provider_metadata: metadata, label_error: null })
