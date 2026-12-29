@@ -454,7 +454,9 @@ async function processLabel(shipmentId: string, quote: { sessionId: string; serv
       await createAdminClient().from("shipments").update({ status: "label_error", label_error: code }).eq("id", shipmentId);
       await recordEvent(context, "shipping_label_error", { code });
     }
-    await unlockLabel(jobId, maybePaid ? "processing" : "failed");
+    // Pagamento incerto: a trava fica até vencer (LOCK_MINUTES); a tentativa seguinte confere antes de pagar
+    const purchased = Boolean(context?.shipment.provider_metadata.purchase);
+    if (purchased || !maybePaid) await unlockLabel(jobId, purchased ? "processing" : "failed");
     throw error;
   }
   // O código de rastreio pode ainda não existir; a etiqueta já está pronta, então a falha aqui não conta
