@@ -1,6 +1,6 @@
 // Textos dos e-mails de pedido. Sem acesso a banco ou rede: testado em order-emails.test.ts.
 
-export type EmailKind = "order_created" | "order_paid" | "producer_order_paid" | "shipment_shipped" | "shipment_delivered";
+export type EmailKind = "order_created" | "order_paid" | "producer_order_paid" | "admin_order_paid" | "shipment_shipped" | "shipment_delivered";
 
 export type EmailItem = { name: string; quantity: number; totalCents: number };
 
@@ -15,7 +15,7 @@ export type EmailData = {
   producerName?: string | null;
   carrier?: string | null;
   trackingCode?: string | null;
-  // Destinatário e cidade/UF, só para o produtor (o endereço completo vai na etiqueta)
+  // Destinatário e cidade/UF, só para o produtor e a loja (o endereço completo vai na etiqueta)
   destination?: string | null;
 };
 
@@ -67,6 +67,14 @@ export function buildOrderEmail(data: EmailData): EmailContent {
       lines: [`Recebemos o pagamento do seu pedido ${number}. Agora os produtores vão preparar o envio.`],
       button: "Acompanhar pedido",
     },
+    admin_order_paid: {
+      subject: `Novo pedido ${number} pago - ${STORE}`,
+      lines: [
+        `O pedido ${number} foi pago. Os produtores já foram avisados.`,
+        ...(data.destination ? [`Entregar para: ${data.destination}`] : []),
+      ],
+      button: "Abrir pedidos no painel",
+    },
     shipment_shipped: {
       subject: `Seu pedido ${number} foi enviado - ${STORE}`,
       lines: [`Os produtos do seu pedido ${number}${from} saíram para entrega.`, ...(tracking ? [tracking] : [])],
@@ -112,7 +120,7 @@ ${itemLines.map((line) => `<li style="margin:0 0 6px">${escapeHtml(line)}</li>`)
 ${total ? `<p style="margin:0 0 16px;font-weight:bold">${escapeHtml(total)}</p>` : ""}
 <p style="margin:24px 0 0"><a href="${escapeHtml(data.orderUrl)}" style="display:inline-block;background:#f2c230;color:#2b2520;text-decoration:none;font-weight:bold;padding:14px 22px;border-radius:8px">${escapeHtml(copy.button)}</a></p>
 </div>
-<p style="font-size:12px;color:#6b625a;margin:16px 0 0">Você recebeu este e-mail porque ${forProducer ? "vende" : "fez uma compra"} na ${escapeHtml(STORE)}.</p>
+<p style="font-size:12px;color:#6b625a;margin:16px 0 0">Você recebeu este e-mail ${data.kind === "admin_order_paid" ? "como administração da" : forProducer ? "porque vende na" : "porque fez uma compra na"} ${escapeHtml(STORE)}.</p>
 </div>
 </body></html>`;
 

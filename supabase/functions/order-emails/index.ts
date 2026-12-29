@@ -8,6 +8,8 @@ import { createAdminClient } from "../_shared/supabase.ts";
 
 const FROM = "Gostodumatu <pedidos@mail.gostodumatu.com.br>";
 const REPLY_TO = "contato@gostodumatu.com.br";
+// Aviso de pedido pago para a loja
+const ADMIN_TO = "contato@gostodumatu.com.br";
 const MAX_ATTEMPTS = 5;
 const BATCH_SIZE = 20;
 
@@ -43,7 +45,7 @@ async function loadProducerContact(admin: Admin, producerId: string, userId: str
 
 async function render(admin: Admin, row: QueueRow) {
   const { data: order, error } = await admin.from("orders")
-    .select("order_number, status, total_amount_cents, customer_snapshot").eq("id", row.order_id).single();
+    .select("order_number, status, total_amount_cents, customer_snapshot, shipping_address_snapshot").eq("id", row.order_id).single();
   if (error) throw error;
   if (row.kind === "order_created") {
     // Já pago (o e-mail de pagamento basta), expirado ou recusado antes de este sair
@@ -57,7 +59,8 @@ async function render(admin: Admin, row: QueueRow) {
   if (row.kind === "shipment_shipped" && shipment?.delivered_at) throw new SupersededError("DELIVERED_ALREADY");
   const forProducer = row.kind === "producer_order_paid";
   const customer = order.customer_snapshot;
-  const recipient = forProducer && shipment
+  const forAdmin = row.kind === "admin_order_paid";
+  const recipient = forAdmin ? { email: ADMIN_TO, name: null } : forProducer && shipment
     ? await loadProducerContact(admin, shipment.producer_id, shipment.producers?.user_id ?? null)
     : { email: typeof customer?.email === "string" ? customer.email.trim() : "", name: typeof customer?.name === "string" ? customer.name : null };
   if (!recipient.email) throw new PermanentError("NO_CUSTOMER_EMAIL");
@@ -67,20 +70,20 @@ async function render(admin: Admin, row: QueueRow) {
   const { data: lines, error: itemsError } = await items;
   if (itemsError) throw itemsError;
 
-  const destination = shipment?.destination_address_snapshot;
+  const destination = forAdmin ? order.shipping_address_snapshot : shipment?.destination_address_snapshot;
   const appUrl = (Deno.env.get("APP_URL") ?? "https://www.gostodumatu.com.br").replace(/\/$/, "");
   const content = buildOrderEmail({
     kind: row.kind,
     orderNumber: order.order_number,
-    orderUrl: forProducer ? `${appUrl}/admin?pedido=${row.shipment_id}` : `${appUrl}/minha-conta/pedidos/${row.order_id}`,
+    orderUrl: forAdmin ? `${appUrl}/admin?aba=orders` : forProducer ? `${appUrl}/admin?pedido=${row.shipment_id}` : `${appUrl}/minha-conta/pedidos/${row.order_id}`,
     greetingName: recipient.name,
     items: lines.map((line) => ({ name: line.product_name, quantity: line.quantity, totalCents: line.line_total_cents })),
     totalCents: forProducer ? lines.reduce((sum, line) => sum + line.line_total_cents, 0)
-      : row.kind === "order_paid" || row.kind === "order_created" ? order.total_amount_cents : undefined,
+      : forAdmin || row.kind === "order_paid" || row.kind === "order_created" ? order.total_amount_cents : undefined,
     producerName: shipment?.producers?.name ?? null,
     carrier: shipment?.carrier ?? null,
     trackingCode: shipment?.tracking_code ?? null,
-    destination: forProducer && destination ? [destination.recipient_name, [destination.city, destination.state].filter(Boolean).join("/")].filter(Boolean).join(" - ") : null,
+    destination: (forProducer || forAdmin) && destination ? [destination.recipient_name, [destination.city, destination.state].filter(Boolean).join("/")].filter(Boolean).join(" - ") : null,
   });
   return { to: recipient.email, ...content };
 }

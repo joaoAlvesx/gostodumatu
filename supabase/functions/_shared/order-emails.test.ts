@@ -58,3 +58,11 @@ Deno.test("produtor recebe os itens, o destino e o total dele", () => {
   assertStringIncludes(email.text, "Total dos seus produtos: R$ 50,00");
   assert(!email.html.includes("fez uma compra"));
 });
+
+Deno.test("loja recebe o pedido inteiro com destino e total", () => {
+  const email = buildOrderEmail({ ...base, greetingName: null, kind: "admin_order_paid", totalCents: 5990, destination: "Maria - Bonito/MS" });
+  assertEquals(email.subject, "Novo pedido #42 pago - Gostodumatu");
+  assertStringIncludes(email.text, "Entregar para: Maria - Bonito/MS");
+  assertStringIncludes(email.text, "Total: R$ 59,90");
+  assertStringIncludes(email.html, "como administração da Gostodumatu");
+});
