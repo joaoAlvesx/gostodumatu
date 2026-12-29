@@ -1,0 +1,56 @@
+// Compra e geração da etiqueta no Melhor Envio, seguras para repetir. Sem banco: testado em shipping-label.test.ts.
+
+type Payload = Record<string, unknown>;
+export type MelhorEnvioCall = (path: string, init?: { method?: string; body?: unknown }) => Promise<Payload>;
+
+// O Melhor Envio confirmou que a etiqueta não foi paga (ex.: saldo insuficiente): nada foi gasto
+export class LabelNotPaidError extends Error {
+  constructor(public readonly reason: unknown) {
+    super("LABEL_NOT_PAID");
+  }
+}
+
+// A resposta da compra pode se perder depois do débito, e repetir dá "já foi paga": na dúvida, consulta a etiqueta.
+// Se nem a consulta responder, devolve o erro original (resultado desconhecido).
+export async function payForLabel(call: MelhorEnvioCall, externalId: string): Promise<unknown> {
+  try {
+    const response = await call("/api/v2/me/shipment/checkout", { method: "POST", body: { orders: [externalId] } });
+    return response?.purchase ?? response;
+  } catch (error) {
+    const order = await call(`/api/v2/me/orders/${externalId}`).catch(() => { throw error; });
+    if (order?.paid_at) return order;
+    throw new LabelNotPaidError(error);
+  }
+}
+
+// A geração responde 200 com status false quando falha; repetir uma já gerada também falha
+export async function generatePaidLabel(call: MelhorEnvioCall, externalId: string): Promise<unknown> {
+  let failure: unknown;
+  try {
+    const response = await call("/api/v2/me/shipment/generate", { method: "POST", body: { orders: [externalId] } });
+    const result = (response?.[externalId] ?? response) as Payload;
+    if (result?.status !== false) return result;
+    failure = { details: { message: result.message } };
+  } catch (error) {
+    failure = error;
+  }
+  const order = await call(`/api/v2/me/orders/${externalId}`).catch(() => { throw failure; });
+  if (order?.generated_at) return order;
+  throw failure;
+}
+
+// Motivo informado pelo Melhor Envio (saldo, documento, CEP...), só para o super admin
+export function providerReason(error: unknown): string {
+  const source = error instanceof LabelNotPaidError ? error.reason : error;
+  const details = (source as { details?: { message?: unknown; error?: unknown; errors?: unknown } } | null)?.details;
+  if (!details || typeof details !== "object") return "";
+  const listed = details.errors && typeof details.errors === "object" ? Object.values(details.errors).flat() : [];
+  const messages = listed.length ? listed : [details.message ?? details.error];
+  return messages.filter((message) => typeof message === "string").join(" ").slice(0, 300);
+}
+
+// A DACE vem como texto puro ou como { pdf: "https://..." }
+export function firstHttpsUrl(value: unknown): string | null {
+  const candidates = typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value) : [];
+  return candidates.find((item): item is string => typeof item === "string" && item.startsWith("https://")) ?? null;
+}

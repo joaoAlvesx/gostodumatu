@@ -253,6 +253,13 @@ async function main() {
       provider_metadata: {},
     }).eq("id", SHIPMENT_ID);
     if (resetShipmentError) throw resetShipmentError;
+    // O pedido de demonstração não passa pelo pagamento, que é quem cria este job (a trava da etiqueta)
+    const { error: jobError } = await service.from("fulfillment_jobs").upsert({
+      order_id: ORDER_ID, shipment_id: SHIPMENT_ID, job_type: "create_shipping_label",
+      idempotency_key: `label-${SHIPMENT_ID}`, status: "pending", locked_at: null,
+    }, { onConflict: "idempotency_key" });
+    if (jobError) throw jobError;
+    await service.from("order_events").delete().eq("order_id", ORDER_ID).like("event_type", "shipping_%");
 
     const label = await invoke(status.API_URL, publicKey, admin.token, "fulfillment-worker", {
       action: "run",
@@ -276,6 +283,23 @@ async function main() {
         && repeatedLabel.payload.shipment.externalShipmentId === label.payload.shipment.externalShipmentId,
       "repetição do processamento não compra outra etiqueta",
     );
+
+    // Compra com o frete do checkout, dois cliques ao mesmo tempo: uma etiqueta só
+    await service.from("shipments").update({
+      status: "quoted", external_shipment_id: null, label_url: null, provider_metadata: {},
+    }).eq("id", SHIPMENT_ID);
+    await service.from("order_events").delete().eq("order_id", ORDER_ID).like("event_type", "shipping_%");
+    const worker = (token, action) => invoke(status.API_URL, publicKey, token, "fulfillment-worker", { action, shipmentId: SHIPMENT_ID });
+    assert((await worker(producer.token, "label")).status === 403, "produtor não compra etiqueta");
+    assert((await worker(producer.token, "dace")).status === 409, "sem etiqueta não há declaração de conteúdo");
+    const clicks = await Promise.all([worker(admin.token, "label"), worker(admin.token, "label")]);
+    assert(clicks.some((click) => click.status === 200) && clicks.every((click) => [200, 409].includes(click.status)), "cliques simultâneos: um processa, o outro espera ou reaproveita");
+    const { data: purchases } = await service.from("order_events").select("id").eq("order_id", ORDER_ID).eq("event_type", "shipping_label_purchased");
+    const { data: job } = await service.from("fulfillment_jobs").select("status,locked_at").eq("shipment_id", SHIPMENT_ID).single();
+    assert(purchases?.length === 1 && job?.status === "completed" && job.locked_at === null, "uma única compra registrada e trava liberada");
+    const ownDace = await worker(producer.token, "dace");
+    assert(ownDace.status === 200 && ownDace.payload.url.startsWith("https://"), "produtor abre a declaração da própria remessa");
+    assert((await worker(customer.token, "dace")).status === 409, "cliente não abre a declaração");
 
     const internalTracking = await invoke(status.API_URL, publicKey, serviceRoleJwt, "fulfillment-worker", {
       action: "track",

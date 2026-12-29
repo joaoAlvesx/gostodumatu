@@ -320,6 +320,7 @@ function mockResponse(path: string, body: unknown): unknown {
   if (path === "/api/v2/me/shipment/generate") return { status: true };
   if (path === "/api/v2/me/shipment/print") return { url: "https://sandbox.melhorenvio.com.br/mock-label" };
   if (path === "/api/v2/me/shipment/tracking") return {};
+  if (path.startsWith("/api/v2/me/imprimir/dace/")) return { pdf: "https://sandbox.melhorenvio.com.br/mock-dace" };
   return {};
 }
 
