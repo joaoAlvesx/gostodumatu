@@ -60,7 +60,7 @@ export function buildOrderEmail(data: EmailData): EmailContent {
         `Você recebeu o pedido ${number}${from}. O pagamento já foi confirmado e você pode preparar o envio.`,
         ...(data.destination ? [`Entregar para: ${data.destination}`] : []),
       ],
-      button: "Abrir painel",
+      button: "Ver pedido no painel",
     },
     order_paid: {
       subject: `Pedido ${number} confirmado - ${STORE}`,

@@ -72,7 +72,7 @@ async function render(admin: Admin, row: QueueRow) {
   const content = buildOrderEmail({
     kind: row.kind,
     orderNumber: order.order_number,
-    orderUrl: forProducer ? `${appUrl}/admin` : `${appUrl}/minha-conta/pedidos/${row.order_id}`,
+    orderUrl: forProducer ? `${appUrl}/admin?pedido=${row.shipment_id}` : `${appUrl}/minha-conta/pedidos/${row.order_id}`,
     greetingName: recipient.name,
     items: lines.map((line) => ({ name: line.product_name, quantity: line.quantity, totalCents: line.line_total_cents })),
     totalCents: forProducer ? lines.reduce((sum, line) => sum + line.line_total_cents, 0)
