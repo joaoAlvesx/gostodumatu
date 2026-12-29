@@ -12,7 +12,16 @@ export class LabelNotPaidError extends Error {
 
 // A resposta da compra pode se perder depois do débito, e repetir dá "já foi paga": na dúvida, consulta a etiqueta.
 // Se nem a consulta responder, devolve o erro original (resultado desconhecido).
-export async function payForLabel(call: MelhorEnvioCall, externalId: string): Promise<unknown> {
+// retry: uma tentativa anterior pode ter pago. Confere antes e, sem resposta do Melhor Envio, não tenta pagar.
+export async function payForLabel(call: MelhorEnvioCall, externalId: string, retry: boolean): Promise<unknown> {
+  if (retry) {
+    const order = await call(`/api/v2/me/orders/${externalId}`).catch((error) => {
+      // 4xx (chega como 422): ainda não consta como envio pago. O próprio checkout recusa etiqueta já paga.
+      if ((error as { status?: number }).status === 422) return null;
+      throw error;
+    });
+    if (order?.paid_at) return order;
+  }
   try {
     const response = await call("/api/v2/me/shipment/checkout", { method: "POST", body: { orders: [externalId] } });
     return response?.purchase ?? response;

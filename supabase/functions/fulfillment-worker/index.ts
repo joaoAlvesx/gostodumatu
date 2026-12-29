@@ -319,12 +319,12 @@ async function createCartItem(context: Context): Promise<Context> {
   return { ...context, shipment: updated as Shipment };
 }
 
-async function buyLabel(context: Context): Promise<Context> {
+async function buyLabel(context: Context, retry: boolean): Promise<Context> {
   const externalId = context.shipment.external_shipment_id;
   if (!externalId) throw new FulfillmentError("EXTERNAL_SHIPMENT_REQUIRED", "Crie a etiqueta no carrinho primeiro.", 409);
   if (context.shipment.provider_metadata.purchase) return context;
   const admin = createAdminClient();
-  const purchase = await payForLabel(callMelhorEnvio, externalId);
+  const purchase = await payForLabel(callMelhorEnvio, externalId, retry);
   const metadata = { ...context.shipment.provider_metadata, purchase: providerSummary(purchase) };
   const { data: updated, error } = await admin.from("shipments").update({ provider_metadata: metadata, label_error: null })
     .eq("id", context.shipment.id).select("*").single();
@@ -434,14 +434,15 @@ async function processLabel(shipmentId: string, quote: { sessionId: string; serv
   try {
     // Lida depois da trava, para enxergar o que outra chamada já fez
     context = await loadContext(shipmentId);
-    maybePaid = Boolean(context.shipment.external_shipment_id);
+    const retry = Boolean(context.shipment.external_shipment_id);
+    maybePaid = retry;
     if (["shipped", "delivered", "cancelled"].includes(context.shipment.status)) {
       throw new FulfillmentError("SHIPMENT_CLOSED", "Este envio já foi despachado ou cancelado.", 409);
     }
     if (quote) context = await prepareShipment(context, quote.sessionId, quote.serviceId);
     context = await createCartItem(context);
     maybePaid = true;
-    context = await buyLabel(context);
+    context = await buyLabel(context, retry);
     context = await generateLabel(context);
     context = await printLabel(context);
     await unlockLabel(jobId, "completed");

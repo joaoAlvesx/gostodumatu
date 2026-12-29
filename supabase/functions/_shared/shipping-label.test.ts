@@ -9,15 +9,30 @@ const fake = (order: unknown, action: unknown = failure): MelhorEnvioCall => (pa
 };
 
 Deno.test("compra: resposta perdida ou etiqueta já paga conta como comprada", async () => {
-  assertEquals(await payForLabel(fake({ paid_at: "2026-12-29 10:00:00" }), "x"), { paid_at: "2026-12-29 10:00:00" });
-  assertEquals(await payForLabel(fake(null, { purchase: { id: "p" } }), "x"), { id: "p" });
+  assertEquals(await payForLabel(fake({ paid_at: "2026-12-29 10:00:00" }), "x", false), { paid_at: "2026-12-29 10:00:00" });
+  assertEquals(await payForLabel(fake(null, { purchase: { id: "p" } }), "x", false), { id: "p" });
 });
 
 Deno.test("compra: recusada só quando a consulta confirma que não foi paga", async () => {
-  const refused = await assertRejects(() => payForLabel(fake({ paid_at: null }), "x"), LabelNotPaidError);
+  const refused = await assertRejects(() => payForLabel(fake({ paid_at: null }), "x", false), LabelNotPaidError);
   assertEquals(providerReason(refused), "Saldo insuficiente.");
   // Consulta fora do ar: resultado desconhecido, volta o erro original
-  assertStrictEquals(await payForLabel(fake(null), "x").catch((error) => error), failure);
+  assertStrictEquals(await payForLabel(fake(null), "x", false).catch((error) => error), failure);
+});
+
+Deno.test("nova tentativa: confere antes e nunca paga sem resposta", async () => {
+  const checkouts: string[] = [];
+  const attempt = (lookup: () => Promise<Record<string, unknown>>) => payForLabel((path) => {
+    if (path.includes("/orders/")) return lookup();
+    checkouts.push(path);
+    return Promise.resolve({ purchase: { id: "p" } });
+  }, "x", true);
+  await attempt(() => Promise.resolve({ paid_at: "2026-12-29" }));
+  await assertRejects(() => attempt(() => Promise.reject(new Error("offline"))));
+  assertEquals(checkouts.length, 0);
+  await attempt(() => Promise.resolve({ paid_at: null }));
+  await attempt(() => Promise.reject({ status: 422 }));
+  assertEquals(checkouts.length, 2);
 });
 
 Deno.test("geração: status false é falha, a não ser que já esteja gerada", async () => {
