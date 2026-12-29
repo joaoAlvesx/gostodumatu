@@ -4,7 +4,7 @@ import { buildOrderEmail, escapeHtml, greeting } from "./order-emails.ts";
 const base = {
   orderNumber: 42,
   orderUrl: "https://www.gostodumatu.com.br/minha-conta/pedidos/abc",
-  customerName: "Maria da Silva",
+  greetingName: "Maria da Silva",
   items: [{ name: "Mel <silvestre>", quantity: 2, totalCents: 5000 }],
 };
 
@@ -42,4 +42,19 @@ Deno.test("entregue convida a avaliar", () => {
   const email = buildOrderEmail({ ...base, kind: "shipment_delivered" });
   assertEquals(email.subject, "Pedido #42 entregue - conte o que achou");
   assertStringIncludes(email.html, "Avaliar produtos");
+});
+
+Deno.test("pedido recebido avisa que falta o pagamento", () => {
+  const email = buildOrderEmail({ ...base, kind: "order_created", totalCents: 5990 });
+  assertEquals(email.subject, "Recebemos seu pedido #42 - Gostodumatu");
+  assertStringIncludes(email.text, "aguardando o pagamento");
+  assertStringIncludes(email.text, "Total: R$ 59,90");
+});
+
+Deno.test("produtor recebe os itens, o destino e o total dele", () => {
+  const email = buildOrderEmail({ ...base, kind: "producer_order_paid", totalCents: 5000, destination: "Maria <b> - Bonito/MS" });
+  assertStringIncludes(email.text, "Entregar para: Maria <b> - Bonito/MS");
+  assertStringIncludes(email.html, "Maria &lt;b&gt; - Bonito/MS");
+  assertStringIncludes(email.text, "Total dos seus produtos: R$ 50,00");
+  assert(!email.html.includes("fez uma compra"));
 });
