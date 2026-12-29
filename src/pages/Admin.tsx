@@ -1,5 +1,5 @@
 import ProductReviews from "@/components/ProductReviews";
-import FulfillmentOrders from "@/components/FulfillmentOrders";
+import FulfillmentOrders, { FulfillmentOrderDetail } from "@/components/FulfillmentOrders";
 import TurnstileWidget, { type TurnstileHandle } from "@/components/TurnstileWidget";
 import { CAPTCHA_ERROR, isCaptchaError } from "@/lib/turnstile";
 import { passwordProblem } from "@/lib/password";
@@ -34,6 +34,7 @@ import {
 } from "@/lib/fulfillment";
 import { useToast } from "@/hooks/use-toast";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { useUrlParam } from "@/hooks/useUrlParam";
 import { currentUserHasRole } from "@/lib/auth";
 import {
   beginMelhorEnvioAuthorization,
@@ -81,6 +82,8 @@ const emptyProducerCreateForm = {
 const Admin = () => {
   useDocumentTitle("Painel");
   const { toast } = useToast();
+  const [tab, setTab] = useUrlParam("aba");
+  const [openOrder] = useUrlParam("pedido");
   
   // Estados de Sessão / Usuário Logado
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -722,7 +725,9 @@ const Admin = () => {
             </Alert>
           );
         })()}
-        <Tabs defaultValue="products" className="space-y-8">
+        {openOrder && <FulfillmentOrderDetail shipmentId={openOrder} userId={currentUser.id} showProducer={isSuperAdmin} />}
+        {/* Só escondido: formulários em edição nas abas não se perdem ao abrir um pedido */}
+        <Tabs value={tab || "products"} onValueChange={setTab} className={openOrder ? "hidden" : "space-y-8"}>
           <TabsList className={`grid w-full ${isSuperAdmin ? "h-auto max-w-5xl grid-cols-2 sm:grid-cols-4 lg:grid-cols-7" : "h-auto max-w-2xl grid-cols-2 sm:grid-cols-4"}`}>
             <TabsTrigger value="products" className="flex min-h-11 items-center gap-2">
               <Package className="h-4 w-4" /> Seus Produtos
