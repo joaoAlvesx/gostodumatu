@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,6 +81,7 @@ async function ensureFunctionsRunning(apiUrl) {
     "MELHOR_ENVIO_REDIRECT_URI=http://127.0.0.1:54321/functions/v1/melhor-envio-oauth",
     "MELHOR_ENVIO_USER_AGENT=Gostudumatu local-test contato@gostudumatu.com.br",
     "MELHOR_ENVIO_MOCK=true",
+    `MELHOR_ENVIO_CRON_SECRET=${CRON_SECRET}`,
     "",
   ].join("\n"), { mode: 0o600 });
 
@@ -110,6 +112,21 @@ async function ensureFunctionsRunning(apiUrl) {
   child.kill("SIGTERM");
   rmSync(temporaryDirectory, { recursive: true, force: true });
   throw new Error(`Tempo esgotado ao iniciar Edge Functions. ${output.slice(-1000)}`);
+}
+
+const CRON_SECRET = "segredo-local-do-agendamento-de-teste";
+async function syncTracking(apiUrl, purpose) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const response = await fetch(`${apiUrl}/functions/v1/fulfillment-worker`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-cron-timestamp": timestamp,
+      "x-cron-signature": createHmac("sha256", CRON_SECRET).update(`${timestamp}:${purpose}`).digest("hex"),
+    },
+    body: JSON.stringify({ action: "sync" }),
+  });
+  return { status: response.status, payload: await response.json() };
 }
 
 async function main() {
@@ -253,6 +270,13 @@ async function main() {
       provider_metadata: {},
     }).eq("id", SHIPMENT_ID);
     if (resetShipmentError) throw resetShipmentError;
+    // O pedido de demonstração não passa pelo pagamento, que é quem cria este job (a trava da etiqueta)
+    const { error: jobError } = await service.from("fulfillment_jobs").upsert({
+      order_id: ORDER_ID, shipment_id: SHIPMENT_ID, job_type: "create_shipping_label",
+      idempotency_key: `label-${SHIPMENT_ID}`, status: "pending", locked_at: null,
+    }, { onConflict: "idempotency_key" });
+    if (jobError) throw jobError;
+    await service.from("order_events").delete().eq("order_id", ORDER_ID).like("event_type", "shipping_%");
 
     const label = await invoke(status.API_URL, publicKey, admin.token, "fulfillment-worker", {
       action: "run",
@@ -277,11 +301,38 @@ async function main() {
       "repetição do processamento não compra outra etiqueta",
     );
 
+    // Compra com o frete do checkout, dois cliques ao mesmo tempo: uma etiqueta só
+    await service.from("shipments").update({
+      status: "quoted", external_shipment_id: null, label_url: null, provider_metadata: {},
+    }).eq("id", SHIPMENT_ID);
+    await service.from("order_events").delete().eq("order_id", ORDER_ID).like("event_type", "shipping_%");
+    const worker = (token, action) => invoke(status.API_URL, publicKey, token, "fulfillment-worker", { action, shipmentId: SHIPMENT_ID });
+    assert((await worker(producer.token, "label")).status === 403, "produtor não compra etiqueta");
+    assert((await worker(producer.token, "dace")).status === 409, "sem etiqueta não há declaração de conteúdo");
+    const clicks = await Promise.all([worker(admin.token, "label"), worker(admin.token, "label")]);
+    assert(clicks.some((click) => click.status === 200) && clicks.every((click) => [200, 409].includes(click.status)), "cliques simultâneos: um processa, o outro espera ou reaproveita");
+    const { data: purchases } = await service.from("order_events").select("id").eq("order_id", ORDER_ID).eq("event_type", "shipping_label_purchased");
+    const { data: job } = await service.from("fulfillment_jobs").select("status,locked_at").eq("shipment_id", SHIPMENT_ID).single();
+    assert(purchases?.length === 1 && job?.status === "completed" && job.locked_at === null, "uma única compra registrada e trava liberada");
+    const ownDace = await worker(producer.token, "dace");
+    assert(ownDace.status === 200 && ownDace.payload.url.startsWith("https://"), "produtor abre a declaração da própria remessa");
+    assert((await worker(customer.token, "dace")).status === 409, "cliente não abre a declaração");
+
     const internalTracking = await invoke(status.API_URL, publicKey, serviceRoleJwt, "fulfillment-worker", {
       action: "track",
       shipmentId: SHIPMENT_ID,
     });
     assert(internalTracking.status === 200, "backend interno pode acionar o worker após a confirmação do pagamento");
+
+    await service.from("shipments").update({ tracking_code: null }).eq("id", SHIPMENT_ID);
+    const trackingEvents = async () => (await service.from("order_events").select("id").eq("order_id", ORDER_ID).eq("event_type", "shipping_tracking_refreshed")).data?.length;
+    const eventsBefore = await trackingEvents();
+    const sync = await syncTracking(status.API_URL, "tracking-sync");
+    const { data: synced } = await service.from("shipments").select("tracking_code").eq("id", SHIPMENT_ID).single();
+    assert(sync.status === 200 && sync.payload.synced >= 1 && sync.payload.failed === 0 && synced?.tracking_code, "agendamento atualiza o rastreio sozinho");
+    assert(await trackingEvents() === eventsBefore, "consulta sem novidade não enche o histórico do pedido");
+    assert((await syncTracking(status.API_URL, "order-emails")).status === 401, "assinatura de outra finalidade não aciona o rastreio");
+    assert((await fetch(`${status.API_URL}/functions/v1/fulfillment-worker`, { method: "POST", body: JSON.stringify({ action: "label", shipmentId: SHIPMENT_ID }) })).status === 401, "sem sessão ninguém compra etiqueta");
 
     const { data: events, error: eventError } = await service
       .from("order_events")

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowLeft, CheckCircle2, ExternalLink, LoaderCircle, MapPin, PackageCheck, PackageOpen, ReceiptText, Truck } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ExternalLink, FileText, LoaderCircle, MapPin, PackageCheck, PackageOpen, ReceiptText, RefreshCw, Tag, Truck } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
+import { shippingLabel } from "@/lib/shippingLabel";
 import { formatCents, formatDateTime, jsonObject } from "@/lib/customer";
 
 type Shipment = Database["public"]["Functions"]["list_fulfillment_shipments"]["Returns"][number];
@@ -25,6 +26,7 @@ function statusLabel(shipment: Status) {
   if (shipment.status === "delivered") return { text: `Entregue em ${date(shipment.delivered_at)}`, variant: "default" as const };
   if (shipment.status === "shipped") return { text: `Enviado em ${date(shipment.shipped_at)}`, variant: "secondary" as const };
   if (shipment.status === "cancelled") return { text: "Cancelado", variant: "destructive" as const };
+  if (shipment.status === "label_created") return { text: "Etiqueta pronta", variant: "secondary" as const };
   return { text: "A enviar", variant: "outline" as const };
 }
 
@@ -153,6 +155,79 @@ export default function FulfillmentOrders({ userId, showProducer }: { userId: st
   );
 }
 
+type LabelShipment = Pick<Database["public"]["Tables"]["shipments"]["Row"], "status" | "label_url" | "external_shipment_id" | "shipping_amount_cents">;
+
+// Comprar e atualizar rastreio: super admin (saldo da loja). Etiqueta e declaração prontas: também o produtor.
+function LabelActions({ shipmentId, orderNumber, shipment, userId, isSuperAdmin }: {
+  shipmentId: string; orderNumber: number; shipment: LabelShipment; userId: string; isSuperAdmin: boolean;
+}) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  async function run(action: "label" | "track" | "dace", success?: string) {
+    // Aberta já no clique: depois da espera, o navegador bloquearia a aba nova
+    const tab = action === "dace" ? window.open("", "_blank") : null;
+    setBusy(true);
+    try {
+      const { url } = await shippingLabel(action, shipmentId);
+      if (tab && url) {
+        tab.opener = null;
+        tab.location.href = url;
+      }
+      if (success) toast({ title: success });
+    } catch (error) {
+      tab?.close();
+      toast({ title: "Não foi possível concluir", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ["fulfillment-shipments", userId] });
+      setBusy(false);
+    }
+  }
+
+  const icon = (Icon: typeof Tag) => (busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Icon className="h-4 w-4" />);
+  if (!shipment.label_url?.startsWith("https://")) {
+    if (["shipped", "delivered", "cancelled"].includes(shipment.status)) return null;
+    if (!isSuperAdmin) return <p className="text-sm text-muted-foreground">A etiqueta aparecerá aqui quando a Gostodumatu liberar.</p>;
+    // Já existe no Melhor Envio, mas parou no meio: continua de onde parou, sem comprar outra
+    if (shipment.external_shipment_id) {
+      return (
+        <div className="space-y-2 pt-2">
+          <p className="text-sm">A etiqueta foi iniciada, mas não ficou pronta.</p>
+          <Button className="min-h-11" disabled={busy} onClick={() => run("label", "Etiqueta pronta")}>{icon(Tag)} Continuar etiqueta</Button>
+        </div>
+      );
+    }
+    return (
+      <AlertDialog>
+        <AlertDialogTrigger asChild><Button className="mt-2 min-h-11" disabled={busy}>{icon(Tag)} Comprar etiqueta</Button></AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Comprar a etiqueta do pedido #{orderNumber}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              O valor sai do saldo do Melhor Envio. O cliente pagou {formatCents(shipment.shipping_amount_cents)} de frete; o preço cobrado pode ter mudado desde a compra. O envio vai com declaração de conteúdo, sem nota fiscal.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="min-h-11">Cancelar</AlertDialogCancel>
+            <AlertDialogAction className={`${buttonVariants()} min-h-11`} onClick={() => run("label", "Etiqueta pronta")}>Comprar etiqueta</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+  }
+  return (
+    <div className="space-y-2 pt-2">
+      <p className="text-sm text-muted-foreground">Imprima os dois: a etiqueta vai colada no pacote e a declaração acompanha o envio.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button asChild variant="outline" className="min-h-11"><a href={shipment.label_url} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4" /> Abrir etiqueta</a></Button>
+        <Button variant="outline" className="min-h-11" disabled={busy} onClick={() => run("dace")}>{icon(FileText)} Declaração de conteúdo</Button>
+        {isSuperAdmin && <Button variant="outline" className="min-h-11" disabled={busy} onClick={() => run("track", "Rastreio atualizado")}>{icon(RefreshCw)} Atualizar rastreio</Button>}
+      </div>
+    </div>
+  );
+}
+
 // Tela do pedido (/admin?pedido=<remessa>). A RLS só entrega ao produtor a remessa paga e os itens dele.
 export function FulfillmentOrderDetail({ shipmentId, userId, showProducer }: { shipmentId: string; userId: string; showProducer: boolean }) {
   // Número, data e produtor vêm da lista: o produtor não lê a tabela de pedidos
@@ -162,7 +237,7 @@ export function FulfillmentOrderDetail({ shipmentId, userId, showProducer }: { s
     queryKey: ["fulfillment-shipments", userId, shipmentId],
     queryFn: async () => {
       const { data: shipment, error } = await supabase.from("shipments")
-        .select("order_id, producer_id, status, shipped_at, delivered_at, destination_address_snapshot, shipping_amount_cents, carrier, service_name, tracking_code, label_url")
+        .select("order_id, producer_id, status, shipped_at, delivered_at, destination_address_snapshot, shipping_amount_cents, carrier, service_name, tracking_code, label_url, external_shipment_id")
         .eq("id", shipmentId).maybeSingle();
       if (error) throw error;
       if (!shipment) return null;
@@ -279,9 +354,7 @@ export function FulfillmentOrderDetail({ shipmentId, userId, showProducer }: { s
             <CardContent className="space-y-1">
               <p>{[shipment.carrier, shipment.service_name].filter(Boolean).join(" · ") || "Transportadora não informada"}</p>
               <p className="break-all">Rastreio: {shipment.tracking_code || "ainda não disponível"}</p>
-              {shipment.label_url?.startsWith("https://") && (
-                <Button asChild variant="outline" className="mt-2 min-h-11"><a href={shipment.label_url} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4" /> Abrir etiqueta</a></Button>
-              )}
+              <LabelActions shipmentId={shipmentId} orderNumber={summary.order_number} shipment={shipment} userId={userId} isSuperAdmin={showProducer} />
             </CardContent>
           </Card>
         </div>

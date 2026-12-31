@@ -6,6 +6,7 @@ import {
   melhorEnvioRequest,
 } from "../_shared/melhor-envio.ts";
 import { createAdminClient, requireAuthenticatedUser } from "../_shared/supabase.ts";
+import { acceptsDeclaration } from "../_shared/shipping-label.ts";
 
 type RequestedItem = { productId: string; quantity: number };
 type ProductRow = {
@@ -84,7 +85,7 @@ function cents(value: unknown): number | null {
   return Math.round(parsed * 100);
 }
 
-function normalizeOptions(value: unknown): QuoteOption[] {
+function normalizeOptions(value: unknown, originPostalCode: string, destinationPostalCode: string): QuoteOption[] {
   if (!Array.isArray(value)) {
     throw new QuoteError("SHIPPING_QUOTE_FAILED", "O Melhor Envio retornou uma cotação inválida.", 502);
   }
@@ -100,6 +101,7 @@ function normalizeOptions(value: unknown): QuoteOption[] {
       : {};
     const carrierName = typeof company.name === "string" ? company.name : "Transportadora";
     const packages = Array.isArray(row.packages) ? row.packages : [];
+    if (!acceptsDeclaration(carrierName, originPostalCode, destinationPostalCode)) return [];
     if (packages.length > 1 && /correios|j&t|loggi/i.test(carrierName)) return [];
     const delivery = Number(row.custom_delivery_time ?? row.delivery_time);
     return [{
@@ -227,7 +229,7 @@ async function calculateQuote(
       method: "POST",
       body: payload,
     });
-    const options = normalizeOptions(response);
+    const options = normalizeOptions(response, profile.origin_postal_code, destinationPostalCode);
     if (options.length === 0) {
       throw new QuoteError("NO_SHIPPING_SERVICE", `Nenhum frete disponível para ${producerNameById.get(producerId) ?? "um produtor"}.`, 409);
     }

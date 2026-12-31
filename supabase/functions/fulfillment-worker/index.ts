@@ -1,6 +1,14 @@
 import { corsHeaders, errorResponse, jsonResponse } from "../_shared/http.ts";
-import { melhorEnvioPublicError, melhorEnvioRequest } from "../_shared/melhor-envio.ts";
-import { createAdminClient, requestUsesServiceRole, requireSuperAdmin } from "../_shared/supabase.ts";
+import { melhorEnvioPublicError, melhorEnvioRequest, validCronSignature } from "../_shared/melhor-envio.ts";
+import {
+  firstHttpsUrl,
+  generatePaidLabel,
+  LabelNotPaidError,
+  type MelhorEnvioCall,
+  payForLabel,
+  providerReason,
+} from "../_shared/shipping-label.ts";
+import { createAdminClient, createPublicClient, requestUsesServiceRole, requireSuperAdmin } from "../_shared/supabase.ts";
 
 type Shipment = {
   id: string;
@@ -280,11 +288,16 @@ function buildCartPayload(context: Context): Record<string, unknown> {
       receipt: false,
       own_hand: false,
       reverse: false,
-      platform: "Gostudumatu",
+      // shortcut: só declaração de conteúdo (DC-e, pelos products); NF-e exige options.invoice.key e a
+      // inscrição estadual do produtor, que ainda não são cadastradas
+      non_commercial: true,
+      platform: "Gostodumatu",
       reminder: `Pedido ${context.shipment.order_id}`,
     },
   };
 }
+
+const callMelhorEnvio: MelhorEnvioCall = (path, init) => melhorEnvioRequest(createAdminClient(), path, init);
 
 async function createCartItem(context: Context): Promise<Context> {
   if (context.shipment.external_shipment_id) return context;
@@ -306,16 +319,17 @@ async function createCartItem(context: Context): Promise<Context> {
   return { ...context, shipment: updated as Shipment };
 }
 
-async function buyLabel(context: Context): Promise<Context> {
+async function buyLabel(context: Context, retry: boolean): Promise<Context> {
   const externalId = context.shipment.external_shipment_id;
   if (!externalId) throw new FulfillmentError("EXTERNAL_SHIPMENT_REQUIRED", "Crie a etiqueta no carrinho primeiro.", 409);
   if (context.shipment.provider_metadata.purchase) return context;
   const admin = createAdminClient();
-  const response = await melhorEnvioRequest<Record<string, unknown>>(admin, "/api/v2/me/shipment/checkout", {
-    method: "POST",
-    body: { orders: [externalId] },
-  });
-  const metadata = { ...context.shipment.provider_metadata, purchase: providerSummary(response.purchase ?? response) };
+  // Um estorno pode ter chegado depois de loadContext: confere de novo logo antes de gastar
+  const { data: order, error: orderError } = await admin.from("orders").select("status").eq("id", context.shipment.order_id).single();
+  if (orderError) throw new FulfillmentError("SHIPMENT_RELOAD_FAILED", "Não foi possível conferir o pagamento do pedido.", 500);
+  if (order.status !== "paid") throw new FulfillmentError("ORDER_NOT_PAID", "A etiqueta só pode ser processada após o pagamento.", 409);
+  const purchase = await payForLabel(callMelhorEnvio, externalId, retry);
+  const metadata = { ...context.shipment.provider_metadata, purchase: providerSummary(purchase) };
   const { data: updated, error } = await admin.from("shipments").update({ provider_metadata: metadata, label_error: null })
     .eq("id", context.shipment.id).select("*").single();
   if (error || !updated) throw new FulfillmentError("SHIPMENT_UPDATE_FAILED", "Não foi possível registrar a compra da etiqueta.", 500);
@@ -328,13 +342,10 @@ async function generateLabel(context: Context): Promise<Context> {
   if (!externalId) throw new FulfillmentError("EXTERNAL_SHIPMENT_REQUIRED", "Compre a etiqueta primeiro.", 409);
   if (context.shipment.provider_metadata.generated_at) return context;
   const admin = createAdminClient();
-  const response = await melhorEnvioRequest<Record<string, unknown>>(admin, "/api/v2/me/shipment/generate", {
-    method: "POST",
-    body: { orders: [externalId] },
-  });
+  const generation = await generatePaidLabel(callMelhorEnvio, externalId);
   const metadata = {
     ...context.shipment.provider_metadata,
-    generation: providerSummary(response[externalId] ?? response),
+    generation: providerSummary(generation),
     generated_at: new Date().toISOString(),
   };
   const { data: updated, error } = await admin.from("shipments").update({ provider_metadata: metadata, label_error: null })
@@ -387,8 +398,110 @@ async function trackShipment(context: Context): Promise<Context> {
     provider_metadata: { ...context.shipment.provider_metadata, tracking: summary },
   }).eq("id", context.shipment.id).select("*").single();
   if (error || !updated) throw new FulfillmentError("SHIPMENT_UPDATE_FAILED", "Não foi possível salvar o rastreio.", 500);
-  await recordEvent(context, "shipping_tracking_refreshed", { tracking_code: trackingCode || null });
+  // O agendamento consulta várias vezes por dia: só o que mudou vai para o histórico do pedido
+  if (JSON.stringify(summary) !== JSON.stringify(providerSummary(context.shipment.provider_metadata.tracking))) {
+    await recordEvent(context, "shipping_tracking_refreshed", { tracking_code: trackingCode || null });
+  }
   return { ...context, shipment: updated as Shipment };
+}
+
+// Agendado: consulta primeiro as remessas há mais tempo sem consulta (updated_at muda a cada uma).
+// shortcut: 50 por rodada (300 por dia), aumentar se houver mais envios a caminho.
+async function syncTracking(): Promise<{ synced: number; failed: number }> {
+  const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await createAdminClient().from("shipments")
+    .select("id, orders!inner(status)").eq("orders.status", "paid")
+    .in("status", ["label_created", "shipped"]).not("label_url", "is", null).gt("created_at", since)
+    .order("updated_at").limit(50);
+  if (error) throw new FulfillmentError("SHIPMENT_RELOAD_FAILED", "Não foi possível listar as remessas.", 500);
+  const result = { synced: 0, failed: 0 };
+  for (const { id } of data) {
+    try {
+      await trackShipment(await loadContext(id));
+      result.synced += 1;
+    } catch (failure) {
+      result.failed += 1;
+      console.error(`Rastreio da remessa ${id} falhou: ${failure instanceof FulfillmentError ? failure.code : melhorEnvioPublicError(failure).code}`);
+    }
+  }
+  return result;
+}
+
+// Uma etiqueta por vez em cada remessa: sem isso, dois cliques simultâneos comprariam duas. A trava é o job
+// create_shipping_label, criado quando o pedido é pago; em 'processing', o estorno pede atenção do admin.
+const LOCK_MINUTES = 10;
+
+async function lockLabel(shipmentId: string): Promise<string> {
+  const staleBefore = new Date(Date.now() - LOCK_MINUTES * 60 * 1000).toISOString();
+  const { data, error } = await createAdminClient().from("fulfillment_jobs")
+    .update({ status: "processing", locked_at: new Date().toISOString() })
+    .eq("shipment_id", shipmentId).eq("job_type", "create_shipping_label").neq("status", "cancelled")
+    .or(`locked_at.is.null,locked_at.lt.${staleBefore}`)
+    .select("id").maybeSingle();
+  if (error) throw new FulfillmentError("LABEL_LOCK_FAILED", "Não foi possível iniciar a etiqueta.", 500);
+  if (!data) {
+    throw new FulfillmentError("LABEL_BUSY", "A etiqueta já está sendo processada ou o pedido foi cancelado. Aguarde alguns minutos e atualize a página.", 409);
+  }
+  return data.id;
+}
+
+async function unlockLabel(jobId: string, status: "completed" | "failed" | "processing"): Promise<void> {
+  const { error } = await createAdminClient().from("fulfillment_jobs").update({
+    status,
+    locked_at: null,
+    completed_at: status === "completed" ? new Date().toISOString() : null,
+  }).eq("id", jobId);
+  // A trava vence sozinha em LOCK_MINUTES
+  if (error) console.error(`Etiqueta: trava do job ${jobId} não liberada`);
+}
+
+async function processLabel(shipmentId: string, quote: { sessionId: string; serviceId: number } | null): Promise<Context> {
+  const jobId = await lockLabel(shipmentId);
+  let context: Context | null = null;
+  // Comprada ou com resultado desconhecido: o job fica 'processing' para o estorno não devolver o estoque sozinho
+  let maybePaid = false;
+  try {
+    // Lida depois da trava, para enxergar o que outra chamada já fez
+    context = await loadContext(shipmentId);
+    const retry = Boolean(context.shipment.external_shipment_id);
+    maybePaid = retry;
+    if (["shipped", "delivered", "cancelled"].includes(context.shipment.status)) {
+      throw new FulfillmentError("SHIPMENT_CLOSED", "Este envio já foi despachado ou cancelado.", 409);
+    }
+    if (quote) context = await prepareShipment(context, quote.sessionId, quote.serviceId);
+    context = await createCartItem(context);
+    maybePaid = true;
+    context = await buyLabel(context, retry);
+    context = await generateLabel(context);
+    context = await printLabel(context);
+    await unlockLabel(jobId, "completed");
+  } catch (error) {
+    if (error instanceof LabelNotPaidError) maybePaid = false;
+    if (context && !(error instanceof FulfillmentError && error.code === "SHIPMENT_CLOSED")) {
+      const code = error instanceof FulfillmentError ? error.code
+        : error instanceof LabelNotPaidError ? "LABEL_NOT_PAID" : melhorEnvioPublicError(error).code;
+      await createAdminClient().from("shipments").update({ status: "label_error", label_error: code }).eq("id", shipmentId);
+      await recordEvent(context, "shipping_label_error", { code });
+    }
+    // Pagamento incerto: a trava fica até vencer (LOCK_MINUTES); a tentativa seguinte confere antes de pagar
+    const purchased = Boolean(context?.shipment.provider_metadata.purchase);
+    if (purchased || !maybePaid) await unlockLabel(jobId, purchased ? "processing" : "failed");
+    throw error;
+  }
+  // O código de rastreio pode ainda não existir; a etiqueta já está pronta, então a falha aqui não conta
+  return await trackShipment(context).catch(() => context!);
+}
+
+// A DACE acompanha o pacote. O link do Melhor Envio é temporário e tem dados pessoais: buscado na hora, não gravado.
+// Quem pode ver é decidido pela RLS de shipments: super admin ou o produtor da remessa, só com o pedido pago.
+async function daceUrl(request: Request, shipmentId: string): Promise<string> {
+  const { data, error } = await createPublicClient(request.headers.get("authorization") ?? "")
+    .from("shipments").select("external_shipment_id, label_url").eq("id", shipmentId).maybeSingle();
+  if (error) throw new FulfillmentError("SHIPMENT_RELOAD_FAILED", "Não foi possível carregar a remessa.", 500);
+  if (!data?.external_shipment_id || !data.label_url) throw new FulfillmentError("LABEL_NOT_READY", "A etiqueta ainda não foi gerada.", 409);
+  const url = firstHttpsUrl(await callMelhorEnvio(`/api/v2/me/imprimir/dace/pdf/${data.external_shipment_id}`));
+  if (!url) throw new FulfillmentError("DACE_NOT_READY", "A declaração de conteúdo ainda não está pronta. Tente de novo em alguns minutos.", 409);
+  return url;
 }
 
 Deno.serve(async (request) => {
@@ -397,7 +510,29 @@ Deno.serve(async (request) => {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (request.method !== "POST") return errorResponse("METHOD_NOT_ALLOWED", "Método não permitido.", 405, headers);
 
-  if (!requestUsesServiceRole(request)) {
+  let body: Record<string, unknown>;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse("INVALID_JSON", "Corpo JSON inválido.", 400, headers);
+  }
+  const shipmentId = body?.shipmentId;
+  const action = text(body?.action);
+
+  if (action === "sync") {
+    const secret = Deno.env.get("MELHOR_ENVIO_CRON_SECRET") ?? "";
+    if (!await validCronSignature(secret, request.headers.get("x-cron-timestamp"), request.headers.get("x-cron-signature"), undefined, "tracking-sync")) {
+      return errorResponse("UNAUTHORIZED", "Assinatura do agendamento inválida ou expirada.", 401, headers);
+    }
+    try {
+      return jsonResponse(await syncTracking(), 200, headers);
+    } catch {
+      return errorResponse("SYNC_ERROR", "Não foi possível atualizar os rastreios.", 500, headers);
+    }
+  }
+
+  // Comprar usa o saldo da loja: só o super admin. A declaração de conteúdo tem a própria checagem (RLS).
+  if (action !== "dace" && !requestUsesServiceRole(request)) {
     try {
       await requireSuperAdmin(request);
     } catch (error) {
@@ -406,35 +541,25 @@ Deno.serve(async (request) => {
         : errorResponse("UNAUTHORIZED", "Sessão inválida ou expirada.", 401, headers);
     }
   }
-
-  let body: Record<string, unknown>;
-  try {
-    body = await request.json();
-  } catch {
-    return errorResponse("INVALID_JSON", "Corpo JSON inválido.", 400, headers);
-  }
-  const shipmentId = body.shipmentId;
-  const action = text(body.action);
-  if (!validUuid(shipmentId) || !["prepare", "create", "buy", "generate", "print", "track", "run"].includes(action)) {
+  if (!validUuid(shipmentId) || !["label", "run", "track", "dace"].includes(action)) {
     return errorResponse("INVALID_INPUT", "Informe uma remessa e uma ação válida.", 422, headers);
   }
 
-  let context: Context | null = null;
   try {
-    context = await loadContext(shipmentId);
-    if (action === "prepare" || action === "run") {
-      const quoteSessionId = body.quoteSessionId;
+    if (action === "dace") return jsonResponse({ url: await daceUrl(request, shipmentId) }, 200, headers);
+
+    // label: com o frete escolhido no checkout. run: troca antes o frete por uma cotação ainda válida.
+    let quote: { sessionId: string; serviceId: number } | null = null;
+    if (action === "run") {
       const serviceId = Number(body.serviceId);
-      if (!validUuid(quoteSessionId) || !Number.isInteger(serviceId)) {
+      if (!validUuid(body.quoteSessionId) || !Number.isInteger(serviceId)) {
         throw new FulfillmentError("INVALID_SELECTION", "Informe a cotação e o serviço selecionado.");
       }
-      context = await prepareShipment(context, quoteSessionId, serviceId);
+      quote = { sessionId: body.quoteSessionId, serviceId };
     }
-    if (action === "create" || action === "run") context = await createCartItem(context);
-    if (action === "buy" || action === "run") context = await buyLabel(context);
-    if (action === "generate" || action === "run") context = await generateLabel(context);
-    if (action === "print" || action === "run") context = await printLabel(context);
-    if (action === "track") context = await trackShipment(context);
+    const context = action === "track"
+      ? await trackShipment(await loadContext(shipmentId))
+      : await processLabel(shipmentId, quote);
 
     return jsonResponse({
       shipment: {
@@ -448,13 +573,13 @@ Deno.serve(async (request) => {
       },
     }, 200, headers);
   } catch (error) {
-    if (context) {
-      const code = error instanceof FulfillmentError ? error.code : melhorEnvioPublicError(error).code;
-      await createAdminClient().from("shipments").update({ status: "label_error", label_error: code }).eq("id", context.shipment.id);
-      await recordEvent(context, "shipping_label_error", { code });
-    }
     if (error instanceof FulfillmentError) return errorResponse(error.code, error.message, error.status, headers);
+    // O produtor (dace) não vê a resposta do Melhor Envio
+    const reason = action === "dace" ? "" : providerReason(error);
+    if (error instanceof LabelNotPaidError) {
+      return errorResponse("LABEL_NOT_PAID", `A etiqueta não foi comprada. ${reason || "Confira o saldo no Melhor Envio."}`, 422, headers);
+    }
     const publicError = melhorEnvioPublicError(error);
-    return errorResponse(publicError.code, publicError.message, publicError.status, headers);
+    return errorResponse(publicError.code, reason ? `${publicError.message} ${reason}` : publicError.message, publicError.status, headers);
   }
 });

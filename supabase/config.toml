@@ -50,8 +50,9 @@ verify_jwt = false
 [functions.order-emails]
 verify_jwt = false
 
+# O agendamento do rastreio não tem sessão (assinatura própria); as outras ações conferem o usuário na função
 [functions.fulfillment-worker]
-verify_jwt = true
+verify_jwt = false
 
 [functions.account-data]
 verify_jwt = true
