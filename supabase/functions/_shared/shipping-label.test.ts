@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects, assertStrictEquals } from "jsr:@std/assert@1";
-import { firstHttpsUrl, generatePaidLabel, LabelNotPaidError, type MelhorEnvioCall, payForLabel, providerReason } from "./shipping-label.ts";
+import { acceptsDeclaration, firstHttpsUrl, generatePaidLabel, LabelNotPaidError, type MelhorEnvioCall, payForLabel, providerReason } from "./shipping-label.ts";
 
 const failure = { details: { message: "The given data was invalid.", errors: { orders: ["Saldo insuficiente."] } } };
 // Melhor Envio falso: a compra/geração falha e a consulta devolve "order" (ou também falha)
@@ -51,4 +51,14 @@ Deno.test("link da DACE em qualquer formato, só https", () => {
   assertEquals(firstHttpsUrl("https://a/b.pdf"), "https://a/b.pdf");
   assertEquals(firstHttpsUrl({ pdf: "https://a/b.pdf" }), "https://a/b.pdf");
   assertEquals(firstHttpsUrl({ pdf: "javascript:alert(1)" }), null);
+});
+
+Deno.test("frete que recusa declaração de conteúdo não é oferecido", () => {
+  assertEquals(acceptsDeclaration("Jadlog", "79240000", "01001000"), true);
+  assertEquals(acceptsDeclaration("Jadlog", "79240000", "60010000"), false); // Fortaleza/CE
+  assertEquals(acceptsDeclaration("Jadlog", "79240000", "59010000"), false); // Natal/RN
+  assertEquals(acceptsDeclaration("Jadlog", "79240000", "64000000"), true); // Teresina/PI
+  assertEquals(acceptsDeclaration("Correios", "79240000", "60010000"), true);
+  assertEquals(acceptsDeclaration("J&T Express", "79002000", "01001000"), false); // saindo de Campo Grande
+  assertEquals(acceptsDeclaration("J&T Express", "79240000", "79002000"), true);
 });
