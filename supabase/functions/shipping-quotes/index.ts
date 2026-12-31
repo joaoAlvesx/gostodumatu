@@ -102,7 +102,7 @@ function normalizeOptions(value: unknown, originPostalCode: string, destinationP
     const carrierName = typeof company.name === "string" ? company.name : "Transportadora";
     const packages = Array.isArray(row.packages) ? row.packages : [];
     if (!acceptsDeclaration(carrierName, originPostalCode, destinationPostalCode)) return [];
-    if (packages.length > 1 && /correios|j&t|loggi/i.test(carrierName)) return [];
+    if (packages.length > 1 && /correios|j&t|jet|loggi/i.test(carrierName)) return [];
     const delivery = Number(row.custom_delivery_time ?? row.delivery_time);
     return [{
       serviceId,

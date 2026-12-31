@@ -68,11 +68,12 @@ export function firstHttpsUrl(value: unknown): string | null {
 
 // Transportadoras privadas recusam envio só com declaração de conteúdo em alguns lugares; os Correios aceitam.
 // Tabela em docs.melhorenvio.com.br/reference/inserir-fretes-no-carrinho (consultada em 2026-12-31).
+// O Melhor Envio chama a J&T de "JeT".
 // shortcut: só as regras que atingem origem em MS (CE e RN nas duas pontas, J&T saindo de Campo Grande);
 // rever ao cadastrar produtor de outro estado ou ao passar a enviar com nota fiscal.
 export function acceptsDeclaration(carrier: string, originPostalCode: string, destinationPostalCode: string): boolean {
   if (/correios/i.test(carrier)) return true;
   const ceOrRn = /^(59|6[0-3])/;
   if (ceOrRn.test(originPostalCode) || ceOrRn.test(destinationPostalCode)) return false;
-  return !(/j&t/i.test(carrier) && /^79(0|1[0-2])/.test(originPostalCode));
+  return !(/j&t|jet/i.test(carrier) && /^79(0|1[0-2])/.test(originPostalCode));
 }
