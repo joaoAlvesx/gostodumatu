@@ -59,6 +59,6 @@ Deno.test("frete que recusa declaração de conteúdo não é oferecido", () => 
   assertEquals(acceptsDeclaration("Jadlog", "79240000", "59010000"), false); // Natal/RN
   assertEquals(acceptsDeclaration("Jadlog", "79240000", "64000000"), true); // Teresina/PI
   assertEquals(acceptsDeclaration("Correios", "79240000", "60010000"), true);
-  assertEquals(acceptsDeclaration("J&T Express", "79002000", "01001000"), false); // saindo de Campo Grande
+  assertEquals(acceptsDeclaration("JeT", "79002000", "01001000"), false); // saindo de Campo Grande
   assertEquals(acceptsDeclaration("J&T Express", "79240000", "79002000"), true);
 });
