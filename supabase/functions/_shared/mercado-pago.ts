@@ -182,6 +182,16 @@ async function mockRequest(path: string, options: MercadoPagoRequestOptions): Pr
   throw new MercadoPagoError("MERCADOPAGO_MOCK_UNSUPPORTED", "Operação simulada não suportada.", 500);
 }
 
+// Na API de Orders, a recusa vem como 402 com { errors: [{ code, details: ["PAY...: motivo"] }], data: <order> }.
+// Só códigos: mensagens livres podem trazer dados do pagador.
+export function mercadoPagoFailureCode(payload: Record<string, unknown>, status: number): string {
+  const failure = object(Array.isArray(payload.errors) ? payload.errors[0] : null);
+  const detail = Array.isArray(failure.details) ? text(failure.details[0]).split(":").pop()!.trim() : "";
+  const reason = [text(firstPayment(object(payload.data)).status_detail), detail, text(failure.code)]
+    .find((code) => /^[A-Za-z0-9_]{1,80}$/.test(code));
+  return text(payload.code) || text(payload.error) || (reason ? `HTTP_${status}_${reason}` : `HTTP_${status}`);
+}
+
 export async function mercadoPagoRequest<T extends Record<string, unknown>>(
   path: string,
   options: MercadoPagoRequestOptions = {},
@@ -215,7 +225,7 @@ export async function mercadoPagoRequest<T extends Record<string, unknown>>(
   }
   if (!response.ok) {
     const provider = object(payload);
-    const providerCode = text(provider.code) || text(provider.error) || `HTTP_${response.status}`;
+    const providerCode = mercadoPagoFailureCode(provider, response.status);
     console.error(JSON.stringify({
       event: "mercadopago_request_failed",
       path,

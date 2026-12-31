@@ -1,7 +1,7 @@
 // deno test --allow-env supabase/functions/_shared/mercado-pago.test.ts
 import { assertEquals, assertThrows } from "jsr:@std/assert@1";
 import { challengeUrl as browserChallengeUrl, paymentPageUrl as browserPaymentPageUrl } from "../../../src/lib/paymentUrl.ts";
-import { challengeUrl, paymentPageUrl, isLocalSupabase, mercadoPagoAmountCents, mercadoPagoConfig } from "./mercado-pago.ts";
+import { challengeUrl, paymentPageUrl, isLocalSupabase, mercadoPagoAmountCents, mercadoPagoConfig, mercadoPagoFailureCode } from "./mercado-pago.ts";
 
 function withEnv(values: Record<string, string>, run: () => void) {
   const keys = ["SUPABASE_URL", "MERCADOPAGO_MOCK", "MERCADOPAGO_ENV", "MERCADOPAGO_ACCESS_TOKEN", "MERCADOPAGO_PUBLIC_KEY", "MERCADOPAGO_WEBHOOK_SECRET"];
@@ -83,4 +83,13 @@ Deno.test("desafio 3DS aceita o ACS do banco via HTTPS sem credenciais", () => {
     assertEquals(validate("http://acs.banco-exemplo.com.br/desafio"), null);
     assertEquals(validate("https://user:pass@acs.banco-exemplo.com.br/desafio"), null);
   }
+});
+
+Deno.test("recusa 402 da API de Orders guarda o motivo, nunca texto livre", () => {
+  const errors = [{ code: "failed", message: "The following transactions failed", details: ["PAY01ABC: rejected_by_issuer"] }];
+  assertEquals(mercadoPagoFailureCode({ errors, data: { transactions: { payments: [{ status_detail: "high_risk" }] } } }, 402), "HTTP_402_high_risk");
+  assertEquals(mercadoPagoFailureCode({ errors }, 402), "HTTP_402_rejected_by_issuer");
+  assertEquals(mercadoPagoFailureCode({ errors: [{ code: "failed", details: ["fulano@example.com recusado"] }] }, 402), "HTTP_402_failed");
+  assertEquals(mercadoPagoFailureCode({ code: "invalid_credentials" }, 401), "invalid_credentials");
+  assertEquals(mercadoPagoFailureCode({}, 500), "HTTP_500");
 });
